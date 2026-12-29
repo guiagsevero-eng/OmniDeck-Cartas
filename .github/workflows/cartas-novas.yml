@@ -1,0 +1,43 @@
+# Copia o pacote de cartas de pre-lancamento para a release "cartas-novas", de onde o jogo baixa.
+name: Cartas novas
+on:
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: cartas-novas
+jobs:
+  copiar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ORIGEM: https://cdn02.moecube.com:444/ygopro-super-pre
+    steps:
+      - name: Copiar quando houver versao nova
+        shell: bash
+        run: |
+          set -euo pipefail
+          baixar() { curl -fsSL --retry 5 --retry-all-errors --max-time 300 "$1" -o "$2"; }
+          baixar "$ORIGEM/data/version.txt" version.txt
+          nova=$(head -n1 version.txt | tr -d '\r ')
+          [[ "$nova" =~ ^[0-9]{6,}$ ]] || { echo "Versao estranha: $nova"; exit 1; }
+          atual=$(gh release download cartas-novas -p version.txt -O - 2>/dev/null | head -n1 | tr -d '\r ' || true)
+          echo "origem $nova, aqui ${atual:-nenhuma}"
+          [ "$nova" = "$atual" ] && exit 0
+          baixar "$ORIGEM/archive/ygopro-super-pre.ypk" ygopro-super-pre.ypk
+          # So entra pacote inteiro, com cartas e scripts.
+          unzip -tq ygopro-super-pre.ypk
+          unzip -l ygopro-super-pre.ypk > conteudo.txt
+          grep -q 'test-release\.cdb' conteudo.txt
+          test "$(grep -c '\.lua$' conteudo.txt)" -gt 20
+          gh release view cartas-novas >/dev/null 2>&1 || gh release create cartas-novas --latest=false --title 'Cartas novas' --notes 'Pacote que o jogo baixa sozinho. Conteudo: ygopro-super-pre, do MyCard.'
+          gh release upload cartas-novas ygopro-super-pre.ypk --clobber
+          # A versao vai por ultimo: o jogo so procura o pacote quando ele ja esta no ar.
+          gh release upload cartas-novas version.txt --clobber
+          # O GitHub desliga tarefas agendadas de repositorio parado ha 60 dias; este registro conta como atividade.
+          sha=$(gh api "repos/$GH_REPO/contents/cartas-novas.txt" --jq .sha 2>/dev/null || true)
+          gh api -X PUT "repos/$GH_REPO/contents/cartas-novas.txt" -f message="Cartas novas: versao $nova" -f content="$(printf '%s\n' "$nova" | base64 -w0)" ${sha:+-f sha="$sha"} >/dev/null
+          echo "publicada $nova"
